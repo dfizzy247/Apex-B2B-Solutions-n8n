@@ -1,0 +1,489 @@
+{
+  "name": "Analytics_Reporting_Master",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "daily-schedule",
+      "name": "Daily at 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*) as total_leads, COUNT(CASE WHEN qualification_status = 'qualified' THEN 1 END) as qualified_leads, COUNT(CASE WHEN outreach_sent > 0 THEN 1 END) as outreach_sent, COUNT(CASE WHEN replies > 0 THEN 1 END) as replies_received, COUNT(CASE WHEN meetings_booked > 0 THEN 1 END) as meetings_booked, ROUND(AVG(qualification_score), 2) as avg_qualification_score FROM leads WHERE captured_at >= CURRENT_DATE - INTERVAL '1 day'",
+        "additionalFields": {}
+      },
+      "id": "daily-metrics",
+      "name": "Calculate Daily Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT source, COUNT(*) as count, COUNT(CASE WHEN qualification_status = 'qualified' THEN 1 END) as qualified, ROUND(COUNT(CASE WHEN qualification_status = 'qualified' THEN 1 END) * 100.0 / COUNT(*), 2) as qualification_rate FROM leads WHERE captured_at >= CURRENT_DATE - INTERVAL '7 days' GROUP BY source ORDER BY count DESC",
+        "additionalFields": {}
+      },
+      "id": "source-performance",
+      "name": "Source Performance",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 450],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT et.template_name, COUNT(i.interaction_id) as sent_count, COUNT(CASE WHEN i.opened_at IS NOT NULL THEN 1 END) as opens, COUNT(CASE WHEN i.clicked_at IS NOT NULL THEN 1 END) as clicks, COUNT(CASE WHEN i.replied_at IS NOT NULL THEN 1 END) as replies, ROUND(COUNT(CASE WHEN i.opened_at IS NOT NULL THEN 1 END) * 100.0 / NULLIF(COUNT(i.interaction_id), 0), 2) as open_rate, ROUND(COUNT(CASE WHEN i.replied_at IS NOT NULL THEN 1 END) * 100.0 / NULLIF(COUNT(i.interaction_id), 0), 2) as reply_rate FROM email_templates et LEFT JOIN interactions i ON i.metadata->>'template_name' = et.template_name WHERE i.sent_at >= CURRENT_DATE - INTERVAL '7 days' GROUP BY et.template_name ORDER BY reply_rate DESC",
+        "additionalFields": {}
+      },
+      "id": "email-performance",
+      "name": "Email Template Performance",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 600],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT api_name, COUNT(*) as call_count, AVG(response_time_ms) as avg_response_time, SUM(cost_cents) / 100.0 as total_cost, COUNT(CASE WHEN status_code >= 400 THEN 1 END) as error_count FROM api_usage_log WHERE created_at >= CURRENT_DATE - INTERVAL '1 day' GROUP BY api_name ORDER BY total_cost DESC",
+        "additionalFields": {}
+      },
+      "id": "api-usage",
+      "name": "API Usage & Costs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [650, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT workflow_name, COUNT(*) as error_count, severity FROM error_log WHERE created_at >= CURRENT_DATE - INTERVAL '1 day' AND resolved = false GROUP BY workflow_name, severity ORDER BY error_count DESC",
+        "additionalFields": {}
+      },
+      "id": "error-summary",
+      "name": "Error Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [650, 450],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "model": "gpt-4-turbo-preview",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a B2B sales analytics expert. Analyze the daily metrics and provide actionable insights. Return JSON with: key_insights (array of 3-5 insights), trends (array of observed trends), recommendations (array of 3 specific actions), performance_summary (2-3 sentences), and areas_of_concern (array of issues to address)."
+            },
+            {
+              "role": "user",
+              "content": "={{ \"Analyze these metrics:\\n\\nDaily Metrics: \" + JSON.stringify($('Calculate Daily Metrics').first().json) + \"\\n\\nSource Performance: \" + JSON.stringify($('Source Performance').all()) + \"\\n\\nEmail Performance: \" + JSON.stringify($('Email Template Performance').all()) + \"\\n\\nAPI Usage: \" + JSON.stringify($('API Usage & Costs').all()) + \"\\n\\nErrors: \" + JSON.stringify($('Error Summary').all()) + \"\\n\\nProvide insights and recommendations.\" }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.4,
+          "maxTokens": 1000
+        },
+        "responseFormat": "json_object"
+      },
+      "id": "ai-insights",
+      "name": "AI Generate Insights",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [850, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-apex",
+          "name": "OpenAI - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const dailyMetrics = $('Calculate Daily Metrics').first().json;\nconst sourcePerf = $('Source Performance').all();\nconst emailPerf = $('Email Template Performance').all();\nconst apiUsage = $('API Usage & Costs').all();\nconst errors = $('Error Summary').all();\nconst aiInsights = $input.first().json;\n\nlet insights;\ntry {\n  insights = typeof aiInsights.message === 'string' \n    ? JSON.parse(aiInsights.message) \n    : aiInsights.message;\n} catch (e) {\n  insights = {\n    key_insights: ['Data collected successfully'],\n    trends: [],\n    recommendations: ['Continue monitoring metrics'],\n    performance_summary: 'System operating normally',\n    areas_of_concern: []\n  };\n}\n\n// Calculate key KPIs\nconst qualificationRate = dailyMetrics.total_leads > 0 \n  ? ((dailyMetrics.qualified_leads / dailyMetrics.total_leads) * 100).toFixed(2)\n  : 0;\n\nconst replyRate = dailyMetrics.outreach_sent > 0\n  ? ((dailyMetrics.replies_received / dailyMetrics.outreach_sent) * 100).toFixed(2)\n  : 0;\n\nconst meetingRate = dailyMetrics.outreach_sent > 0\n  ? ((dailyMetrics.meetings_booked / dailyMetrics.outreach_sent) * 100).toFixed(2)\n  : 0;\n\n// Calculate total API costs\nconst totalApiCost = apiUsage.reduce((sum, api) => sum + (api.json.total_cost || 0), 0);\n\n// Count total errors\nconst totalErrors = errors.reduce((sum, err) => sum + (err.json.error_count || 0), 0);\n\n// Build report\nconst report = {\n  report_date: new Date().toISOString().split('T')[0],\n  report_type: 'daily',\n  \n  kpis: {\n    total_leads: dailyMetrics.total_leads,\n    qualified_leads: dailyMetrics.qualified_leads,\n    qualification_rate: qualificationRate + '%',\n    outreach_sent: dailyMetrics.outreach_sent,\n    replies_received: dailyMetrics.replies_received,\n    reply_rate: replyRate + '%',\n    meetings_booked: dailyMetrics.meetings_booked,\n    meeting_rate: meetingRate + '%',\n    avg_qualification_score: dailyMetrics.avg_qualification_score\n  },\n  \n  source_performance: sourcePerf.map(s => s.json),\n  email_performance: emailPerf.map(e => e.json),\n  \n  api_costs: {\n    total_cost: '$' + totalApiCost.toFixed(2),\n    by_service: apiUsage.map(a => a.json)\n  },\n  \n  system_health: {\n    total_errors: totalErrors,\n    error_breakdown: errors.map(e => e.json)\n  },\n  \n  ai_insights: insights,\n  \n  generated_at: new Date().toISOString()\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "build-report",
+      "name": "Build Daily Report",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "channel": "#daily-reports",
+        "text": "📊 Daily Analytics Report",
+        "attachments": [
+          {
+            "color": "#2196F3",
+            "fields": [
+              {
+                "title": "Total Leads",
+                "value": "={{ $json.kpis.total_leads }}",
+                "short": true
+              },
+              {
+                "title": "Qualified",
+                "value": "={{ $json.kpis.qualified_leads }} ({{ $json.kpis.qualification_rate }})",
+                "short": true
+              },
+              {
+                "title": "Outreach Sent",
+                "value": "={{ $json.kpis.outreach_sent }}",
+                "short": true
+              },
+              {
+                "title": "Reply Rate",
+                "value": "={{ $json.kpis.reply_rate }}",
+                "short": true
+              },
+              {
+                "title": "Meetings Booked",
+                "value": "={{ $json.kpis.meetings_booked }} ({{ $json.kpis.meeting_rate }})",
+                "short": true
+              },
+              {
+                "title": "API Costs",
+                "value": "={{ $json.api_costs.total_cost }}",
+                "short": true
+              },
+              {
+                "title": "Key Insights",
+                "value": "={{ $json.ai_insights.key_insights.slice(0, 3).join('\\n• ') }}",
+                "short": false
+              },
+              {
+                "title": "Recommendations",
+                "value": "={{ $json.ai_insights.recommendations.slice(0, 3).join('\\n• ') }}",
+                "short": false
+              }
+            ]
+          }
+        ]
+      },
+      "id": "send-slack-report",
+      "name": "Send Report to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1250, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-apex",
+          "name": "Slack - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDGRID_FROM_EMAIL }}",
+        "toEmail": "team@your-company.com",
+        "subject": "=Daily Analytics Report - {{ $json.report_date }}",
+        "emailType": "html",
+        "message": "=<h2>Daily Analytics Report</h2>\n<h3>Key Metrics</h3>\n<ul>\n<li>Total Leads: {{ $json.kpis.total_leads }}</li>\n<li>Qualified: {{ $json.kpis.qualified_leads }} ({{ $json.kpis.qualification_rate }})</li>\n<li>Outreach Sent: {{ $json.kpis.outreach_sent }}</li>\n<li>Reply Rate: {{ $json.kpis.reply_rate }}</li>\n<li>Meetings Booked: {{ $json.kpis.meetings_booked }}</li>\n</ul>\n<h3>AI Insights</h3>\n<p>{{ $json.ai_insights.performance_summary }}</p>\n<h4>Key Insights:</h4>\n<ul>\n{{ $json.ai_insights.key_insights.map(i => '<li>' + i + '</li>').join('') }}\n</ul>\n<h4>Recommendations:</h4>\n<ul>\n{{ $json.ai_insights.recommendations.map(r => '<li>' + r + '</li>').join('') }}\n</ul>",
+        "options": {}
+      },
+      "id": "email-report",
+      "name": "Email Report to Team",
+      "type": "n8n-nodes-base.sendGrid",
+      "typeVersion": 1,
+      "position": [1250, 500],
+      "credentials": {
+        "sendGridApi": {
+          "id": "sendgrid-apex",
+          "name": "SendGrid - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// Refresh materialized views for better reporting performance\nconst queries = [\n  'REFRESH MATERIALIZED VIEW daily_funnel_metrics',\n  'REFRESH MATERIALIZED VIEW weekly_performance_summary'\n];\n\nreturn [{ json: { queries: queries, status: 'pending' } }];"
+      },
+      "id": "refresh-views",
+      "name": "Prepare View Refresh",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1450, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "REFRESH MATERIALIZED VIEW daily_funnel_metrics; REFRESH MATERIALIZED VIEW weekly_performance_summary;",
+        "additionalFields": {}
+      },
+      "id": "execute-refresh",
+      "name": "Refresh Materialized Views",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1650, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $('Error Summary').all().reduce((sum, e) => sum + e.json.error_count, 0) }}",
+              "operation": "larger",
+              "value2": 10
+            }
+          ]
+        }
+      },
+      "id": "check-errors",
+      "name": "High Error Count?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 600]
+    },
+    {
+      "parameters": {
+        "channel": "#system-errors",
+        "text": "🚨 High Error Count Alert",
+        "attachments": [
+          {
+            "color": "#F44336",
+            "fields": [
+              {
+                "title": "Total Errors",
+                "value": "={{ $('Error Summary').all().reduce((sum, e) => sum + e.json.error_count, 0) }}",
+                "short": true
+              },
+              {
+                "title": "Action Required",
+                "value": "Review error logs and investigate issues",
+                "short": false
+              }
+            ]
+          }
+        ]
+      },
+      "id": "alert-errors",
+      "name": "Alert High Errors",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1050, 700],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-apex",
+          "name": "Slack - Apex"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily at 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Calculate Daily Metrics",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Source Performance",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email Template Performance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Daily Metrics": {
+      "main": [
+        [
+          {
+            "node": "API Usage & Costs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Source Performance": {
+      "main": [
+        [
+          {
+            "node": "Error Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Template Performance": {
+      "main": [
+        [
+          {
+            "node": "AI Generate Insights",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "API Usage & Costs": {
+      "main": [
+        [
+          {
+            "node": "AI Generate Insights",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Summary": {
+      "main": [
+        [
+          {
+            "node": "AI Generate Insights",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "High Error Count?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Generate Insights": {
+      "main": [
+        [
+          {
+            "node": "Build Daily Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Daily Report": {
+      "main": [
+        [
+          {
+            "node": "Send Report to Slack",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email Report to Team",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare View Refresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Report to Slack": {
+      "main": [
+        [
+          {
+            "node": "Refresh Materialized Views",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Report to Team": {
+      "main": [
+        [
+          {
+            "node": "Refresh Materialized Views",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare View Refresh": {
+      "main": [
+        [
+          {
+            "node": "Refresh Materialized Views",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High Error Count?": {
+      "main": [
+        [
+          {
+            "node": "Alert High Errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-01-08T00:00:00.000Z",
+  "versionId": "1"
+}

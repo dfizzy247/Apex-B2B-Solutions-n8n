@@ -1,0 +1,459 @@
+{
+  "name": "Nurture_Agent_Master",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Daily at 9 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT nq.*, l.* FROM nurture_queue nq JOIN leads l ON nq.lead_id = l.lead_id WHERE nq.status = 'active' AND nq.scheduled_for <= NOW() ORDER BY nq.priority DESC, nq.scheduled_for ASC LIMIT 50",
+        "additionalFields": {}
+      },
+      "id": "get-nurture-leads",
+      "name": "Get Leads for Nurture",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const items = $input.all();\nconst segmentedLeads = [];\n\nfor (const item of items) {\n  const lead = item.json;\n  \n  // Determine nurture segment based on queue_type and engagement\n  let segment = lead.queue_type || 'general';\n  let contentType = 'educational';\n  let priority = lead.priority || 5;\n  \n  // Segment logic\n  switch (lead.queue_type) {\n    case 'unqualified':\n      segment = 'educational_basics';\n      contentType = 'blog_post';\n      break;\n    case 'no_reply':\n      segment = 'value_reinforcement';\n      contentType = 'case_study';\n      break;\n    case 'timing':\n      segment = 'timing_nurture';\n      contentType = 'webinar';\n      break;\n    case 'budget':\n      segment = 'roi_focused';\n      contentType = 'whitepaper';\n      break;\n    case 'competitor':\n      segment = 'competitive_intel';\n      contentType = 'comparison';\n      break;\n    default:\n      segment = 'general_nurture';\n      contentType = 'blog_post';\n  }\n  \n  // Calculate engagement score\n  const engagementScore = (\n    (lead.emails_opened || 0) * 2 +\n    (lead.emails_clicked || 0) * 5 +\n    (lead.replies || 0) * 10\n  );\n  \n  // Check for re-qualification\n  const shouldRequalify = engagementScore >= 50;\n  \n  segmentedLeads.push({\n    json: {\n      ...lead,\n      nurture_segment: segment,\n      content_type: contentType,\n      engagement_score: engagementScore,\n      should_requalify: shouldRequalify\n    }\n  });\n}\n\nreturn segmentedLeads;"
+      },
+      "id": "segment-leads",
+      "name": "Segment Leads",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.should_requalify }}",
+              "operation": "equal",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-requalify",
+      "name": "Should Requalify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM content_library WHERE content_type = $1 AND (target_industry = $2 OR target_industry IS NULL) AND target_stage = $3 ORDER BY performance_score DESC LIMIT 1",
+        "additionalFields": {
+          "queryParameters": "={{ [$json.content_type, $json.industry, $json.nurture_stage] }}"
+        }
+      },
+      "id": "recommend-content",
+      "name": "Recommend Content",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1050, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "model": "gpt-4-turbo-preview",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a B2B nurture campaign specialist. Create a personalized nurture email that provides value without being pushy. Keep it under 120 words. Return JSON with: subject_line (compelling, value-focused), email_body (helpful, educational tone), and content_intro (1-2 sentences introducing the content)."
+            },
+            {
+              "role": "user",
+              "content": "={{ \"Create nurture email:\\n\\nLead: \" + $('Segment Leads').first().json.first_name + \" \" + $('Segment Leads').first().json.last_name + \"\\nCompany: \" + $('Segment Leads').first().json.company_name + \"\\nSegment: \" + $('Segment Leads').first().json.nurture_segment + \"\\nTouches: \" + $('Segment Leads').first().json.touches_count + \"\\n\\nContent: \" + $json.title + \"\\nType: \" + $json.content_type + \"\\nDescription: \" + $json.description + \"\\nURL: \" + $json.url + \"\\n\\nCreate personalized nurture email.\" }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.6,
+          "maxTokens": 500
+        },
+        "responseFormat": "json_object"
+      },
+      "id": "ai-nurture-email",
+      "name": "AI Generate Nurture Email",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1250, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-apex",
+          "name": "OpenAI - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SENDGRID_FROM_EMAIL }}",
+        "toEmail": "={{ $('Segment Leads').first().json.email }}",
+        "subject": "={{ JSON.parse($json.message).subject_line }}",
+        "emailType": "text",
+        "message": "={{ JSON.parse($json.message).email_body }}",
+        "options": {
+          "customArgs": [
+            {
+              "name": "lead_id",
+              "value": "={{ $('Segment Leads').first().json.lead_id }}"
+            },
+            {
+              "name": "campaign",
+              "value": "nurture"
+            },
+            {
+              "name": "segment",
+              "value": "={{ $('Segment Leads').first().json.nurture_segment }}"
+            },
+            {
+              "name": "content_id",
+              "value": "={{ $('Recommend Content').first().json.content_id }}"
+            }
+          ],
+          "categories": ["nurture", "content_sharing"]
+        }
+      },
+      "id": "send-nurture-email",
+      "name": "Send Nurture Email",
+      "type": "n8n-nodes-base.sendGrid",
+      "typeVersion": 1,
+      "position": [1450, 400],
+      "credentials": {
+        "sendGridApi": {
+          "id": "sendgrid-apex",
+          "name": "SendGrid - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "interactions",
+        "columns": "lead_id, interaction_type, channel, direction, subject, message, sent_at, status, metadata",
+        "additionalFields": {}
+      },
+      "id": "log-nurture-interaction",
+      "name": "Log Nurture Interaction",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1650, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE nurture_queue SET touches_count = touches_count + 1, last_contact = NOW(), scheduled_for = NOW() + INTERVAL '14 days', updated_at = NOW() WHERE lead_id = $1",
+        "additionalFields": {
+          "queryParameters": "={{ [$('Segment Leads').first().json.lead_id] }}"
+        }
+      },
+      "id": "update-nurture-queue",
+      "name": "Update Nurture Queue",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1850, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE nurture_queue SET status = 'requalified', updated_at = NOW() WHERE lead_id = $1",
+        "additionalFields": {
+          "queryParameters": "={{ [$json.lead_id] }}"
+        }
+      },
+      "id": "mark-requalified",
+      "name": "Mark for Requalification",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1050, 200],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $workflow.id }}",
+        "waitForExecution": false,
+        "source": {
+          "data": {
+            "lead_id": "={{ $json.lead_id }}"
+          }
+        }
+      },
+      "id": "trigger-requalification",
+      "name": "Trigger Requalification",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1250, 200]
+    },
+    {
+      "parameters": {
+        "channel": "#nurture-activity",
+        "text": "🌱 Nurture Email Sent",
+        "attachments": [
+          {
+            "color": "#4CAF50",
+            "fields": [
+              {
+                "title": "Lead",
+                "value": "={{ $('Segment Leads').first().json.first_name + ' ' + $('Segment Leads').first().json.last_name }}",
+                "short": true
+              },
+              {
+                "title": "Segment",
+                "value": "={{ $('Segment Leads').first().json.nurture_segment }}",
+                "short": true
+              },
+              {
+                "title": "Touch #",
+                "value": "={{ $('Segment Leads').first().json.touches_count + 1 }}",
+                "short": true
+              },
+              {
+                "title": "Engagement Score",
+                "value": "={{ $('Segment Leads').first().json.engagement_score }}",
+                "short": true
+              }
+            ]
+          }
+        ]
+      },
+      "id": "notify-nurture",
+      "name": "Notify Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1850, 550],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-apex",
+          "name": "Slack - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#qualified-leads",
+        "text": "🔄 Lead Re-qualified from Nurture",
+        "attachments": [
+          {
+            "color": "#FF9800",
+            "fields": [
+              {
+                "title": "Lead",
+                "value": "={{ $json.first_name + ' ' + $json.last_name }}",
+                "short": true
+              },
+              {
+                "title": "Company",
+                "value": "={{ $json.company_name }}",
+                "short": true
+              },
+              {
+                "title": "Engagement Score",
+                "value": "={{ $json.engagement_score }}",
+                "short": true
+              },
+              {
+                "title": "Touches",
+                "value": "={{ $json.touches_count }}",
+                "short": true
+              }
+            ]
+          }
+        ]
+      },
+      "id": "notify-requalified",
+      "name": "Notify Requalification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1450, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-apex",
+          "name": "Slack - Apex"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily at 9 AM": {
+      "main": [
+        [
+          {
+            "node": "Get Leads for Nurture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Leads for Nurture": {
+      "main": [
+        [
+          {
+            "node": "Segment Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Segment Leads": {
+      "main": [
+        [
+          {
+            "node": "Should Requalify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Requalify?": {
+      "main": [
+        [
+          {
+            "node": "Mark for Requalification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Recommend Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recommend Content": {
+      "main": [
+        [
+          {
+            "node": "AI Generate Nurture Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Generate Nurture Email": {
+      "main": [
+        [
+          {
+            "node": "Send Nurture Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Nurture Email": {
+      "main": [
+        [
+          {
+            "node": "Log Nurture Interaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Nurture Interaction": {
+      "main": [
+        [
+          {
+            "node": "Update Nurture Queue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Notify Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark for Requalification": {
+      "main": [
+        [
+          {
+            "node": "Trigger Requalification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Requalification": {
+      "main": [
+        [
+          {
+            "node": "Notify Requalification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-01-08T00:00:00.000Z",
+  "versionId": "1"
+}

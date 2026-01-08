@@ -1,0 +1,402 @@
+{
+  "name": "Lead_Qualification_Master",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "workflow-trigger",
+      "name": "On Lead Created",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM leads WHERE lead_id = $1",
+        "additionalFields": {
+          "queryParameters": "={{ [$json.lead_id] }}"
+        }
+      },
+      "id": "get-lead",
+      "name": "Get Lead from Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const lead = $input.first().json;\n\n// Define ICP Criteria\nconst ICP_CRITERIA = {\n  company_size: ['51-200', '201-500', '501-1000', '1001-5000'],\n  industries: ['Software', 'Technology', 'SaaS', 'IT Services', 'Financial Services'],\n  job_titles: ['VP', 'Director', 'Head of', 'Chief', 'Manager', 'Owner', 'Founder'],\n  revenue_range: ['$10M-$50M', '$50M-$100M', '$100M-$500M', '$500M+'],\n  excluded_domains: ['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com'],\n  target_countries: ['US', 'CA', 'UK', 'AU', 'DE', 'FR']\n};\n\nconst scores = {\n  company_size: 0,\n  industry: 0,\n  job_title: 0,\n  revenue: 0,\n  domain: 0,\n  geography: 0\n};\n\nconst criteria_met = [];\nconst criteria_failed = [];\n\n// Company Size Check (20 points)\nif (lead.company_size && ICP_CRITERIA.company_size.includes(lead.company_size)) {\n  scores.company_size = 20;\n  criteria_met.push('company_size');\n} else {\n  criteria_failed.push('company_size');\n}\n\n// Industry Check (25 points)\nif (lead.industry) {\n  const industryMatch = ICP_CRITERIA.industries.some(ind => \n    lead.industry.toLowerCase().includes(ind.toLowerCase())\n  );\n  if (industryMatch) {\n    scores.industry = 25;\n    criteria_met.push('industry');\n  } else {\n    criteria_failed.push('industry');\n  }\n}\n\n// Job Title Check (25 points)\nif (lead.job_title) {\n  const titleMatch = ICP_CRITERIA.job_titles.some(title => \n    lead.job_title.toLowerCase().includes(title.toLowerCase())\n  );\n  if (titleMatch) {\n    scores.job_title = 25;\n    criteria_met.push('job_title');\n  } else {\n    criteria_failed.push('job_title');\n  }\n}\n\n// Revenue Check (15 points)\nif (lead.company_revenue && ICP_CRITERIA.revenue_range.includes(lead.company_revenue)) {\n  scores.revenue = 15;\n  criteria_met.push('revenue');\n} else {\n  criteria_failed.push('revenue');\n}\n\n// Domain Check (10 points)\nif (lead.company_domain) {\n  const isExcluded = ICP_CRITERIA.excluded_domains.some(domain => \n    lead.company_domain.includes(domain)\n  );\n  if (!isExcluded) {\n    scores.domain = 10;\n    criteria_met.push('business_domain');\n  } else {\n    criteria_failed.push('business_domain');\n  }\n}\n\n// Geography Check (5 points)\nif (lead.location) {\n  const geoMatch = ICP_CRITERIA.target_countries.some(country => \n    lead.location.toUpperCase().includes(country)\n  );\n  if (geoMatch) {\n    scores.geography = 5;\n    criteria_met.push('geography');\n  } else {\n    criteria_failed.push('geography');\n  }\n}\n\nconst total_score = Object.values(scores).reduce((a, b) => a + b, 0);\n\nreturn [{\n  json: {\n    ...lead,\n    icp_evaluation: {\n      scores: scores,\n      total_score: total_score,\n      criteria_met: criteria_met,\n      criteria_failed: criteria_failed,\n      max_possible_score: 100\n    }\n  }\n}];"
+      },
+      "id": "evaluate-icp",
+      "name": "Evaluate ICP Criteria",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "model": "gpt-4-turbo-preview",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a B2B lead qualification expert. Analyze the lead data and provide additional scoring insights based on job title relevance, company fit, and message intent. Return a JSON object with: ai_score (0-20), buying_intent (low/medium/high), pain_points (array), and qualification_notes (string)."
+            },
+            {
+              "role": "user",
+              "content": "={{ \"Analyze this lead:\\n\\nName: \" + $json.first_name + \" \" + $json.last_name + \"\\nJob Title: \" + ($json.job_title || 'Not provided') + \"\\nCompany: \" + ($json.company_name || 'Not provided') + \"\\nIndustry: \" + ($json.industry || 'Not provided') + \"\\nMessage: \" + ($json.message || 'No message') + \"\\n\\nICP Score: \" + $json.icp_evaluation.total_score + \"/100\\nCriteria Met: \" + $json.icp_evaluation.criteria_met.join(', ') + \"\\n\\nProvide qualification analysis.\" }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 500
+        },
+        "responseFormat": "json_object"
+      },
+      "id": "ai-scoring",
+      "name": "AI Scoring with GPT-4",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [850, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-apex",
+          "name": "OpenAI - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const lead = $('Evaluate ICP Criteria').first().json;\nconst aiResponse = $input.first().json;\n\nlet aiAnalysis;\ntry {\n  aiAnalysis = typeof aiResponse.message === 'string' \n    ? JSON.parse(aiResponse.message) \n    : aiResponse.message;\n} catch (e) {\n  aiAnalysis = {\n    ai_score: 10,\n    buying_intent: 'medium',\n    pain_points: [],\n    qualification_notes: 'AI analysis failed, using default values'\n  };\n}\n\nconst icp_score = lead.icp_evaluation.total_score;\nconst ai_score = Math.min(aiAnalysis.ai_score || 0, 20);\nconst final_score = Math.min(icp_score + ai_score, 100);\n\nlet qualification_status;\nlet disqualification_reason = null;\n\nif (final_score >= 70) {\n  qualification_status = 'qualified';\n} else if (final_score >= 50) {\n  qualification_status = 'review_required';\n  disqualification_reason = 'Score in review range (50-69), needs manual review';\n} else {\n  qualification_status = 'unqualified';\n  disqualification_reason = `Low qualification score (${final_score}/100). Failed criteria: ${lead.icp_evaluation.criteria_failed.join(', ')}`;\n}\n\nreturn [{\n  json: {\n    ...lead,\n    qualification: {\n      icp_score: icp_score,\n      ai_score: ai_score,\n      final_score: final_score,\n      status: qualification_status,\n      disqualification_reason: disqualification_reason,\n      criteria_met: lead.icp_evaluation.criteria_met,\n      criteria_failed: lead.icp_evaluation.criteria_failed,\n      buying_intent: aiAnalysis.buying_intent,\n      pain_points: aiAnalysis.pain_points,\n      qualification_notes: aiAnalysis.qualification_notes,\n      qualified_at: new Date().toISOString()\n    }\n  }\n}];"
+      },
+      "id": "parse-ai",
+      "name": "Parse AI Analysis",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.qualification.status }}",
+              "operation": "equals",
+              "value2": "qualified"
+            }
+          ]
+        }
+      },
+      "id": "is-qualified",
+      "name": "Is Qualified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET qualification_score = $1, qualification_status = 'qualified', qualification_criteria = $2::jsonb, buying_intent = $3, pain_points = $4::jsonb, ai_insights = $5::jsonb, status = 'qualified', updated_at = NOW() WHERE lead_id = $6 RETURNING *",
+        "additionalFields": {
+          "queryParameters": "={{ [$json.qualification.final_score, JSON.stringify($json.qualification.criteria_met), $json.qualification.buying_intent, JSON.stringify($json.qualification.pain_points), JSON.stringify($json.qualification), $json.lead_id] }}"
+        }
+      },
+      "id": "update-qualified",
+      "name": "Update as Qualified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1450, 200],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET qualification_score = $1, qualification_status = $2, disqualification_reason = $3, ai_insights = $4::jsonb, status = $2, updated_at = NOW() WHERE lead_id = $5 RETURNING *",
+        "additionalFields": {
+          "queryParameters": "={{ [$json.qualification.final_score, $json.qualification.status, $json.qualification.disqualification_reason, JSON.stringify($json.qualification), $json.lead_id] }}"
+        }
+      },
+      "id": "update-unqualified",
+      "name": "Update as Unqualified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1450, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": "={{ $workflow.id }}",
+        "waitForExecution": false,
+        "source": {
+          "data": {
+            "lead_id": "={{ $json.lead_id }}"
+          }
+        }
+      },
+      "id": "trigger-research",
+      "name": "Trigger Lead Research",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1650, 200]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "nurture_queue",
+        "columns": "lead_id, queue_type, priority, scheduled_for, status",
+        "additionalFields": {}
+      },
+      "id": "add-nurture",
+      "name": "Add to Nurture Queue",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1650, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-apex-db",
+          "name": "PostgreSQL - Apex DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{ $json.email }}",
+        "additionalFields": {
+          "properties": [
+            {
+              "name": "firstname",
+              "value": "={{ $json.first_name }}"
+            },
+            {
+              "name": "lastname",
+              "value": "={{ $json.last_name }}"
+            },
+            {
+              "name": "company",
+              "value": "={{ $json.company_name }}"
+            },
+            {
+              "name": "jobtitle",
+              "value": "={{ $json.job_title }}"
+            },
+            {
+              "name": "qualification_score",
+              "value": "={{ $json.qualification.final_score }}"
+            },
+            {
+              "name": "lifecyclestage",
+              "value": "={{ $json.qualification.status === 'qualified' ? 'marketingqualifiedlead' : 'lead' }}"
+            }
+          ]
+        }
+      },
+      "id": "sync-hubspot",
+      "name": "Sync to HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 1,
+      "position": [1850, 200],
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot-apex",
+          "name": "HubSpot - Apex"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#qualified-leads",
+        "text": "🎯 New Qualified Lead!",
+        "attachments": [
+          {
+            "color": "#36a64f",
+            "fields": [
+              {
+                "title": "Name",
+                "value": "={{ $json.first_name + ' ' + $json.last_name }}",
+                "short": true
+              },
+              {
+                "title": "Company",
+                "value": "={{ $json.company_name }}",
+                "short": true
+              },
+              {
+                "title": "Job Title",
+                "value": "={{ $json.job_title }}",
+                "short": true
+              },
+              {
+                "title": "Score",
+                "value": "={{ $json.qualification.final_score }}/100",
+                "short": true
+              },
+              {
+                "title": "Buying Intent",
+                "value": "={{ $json.qualification.buying_intent }}",
+                "short": true
+              },
+              {
+                "title": "Email",
+                "value": "={{ $json.email }}",
+                "short": true
+              }
+            ]
+          }
+        ]
+      },
+      "id": "notify-qualified",
+      "name": "Notify Sales Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [2050, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-apex",
+          "name": "Slack - Apex"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "On Lead Created": {
+      "main": [
+        [
+          {
+            "node": "Get Lead from Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Lead from Database": {
+      "main": [
+        [
+          {
+            "node": "Evaluate ICP Criteria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate ICP Criteria": {
+      "main": [
+        [
+          {
+            "node": "AI Scoring with GPT-4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Scoring with GPT-4": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Analysis": {
+      "main": [
+        [
+          {
+            "node": "Is Qualified?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Qualified?": {
+      "main": [
+        [
+          {
+            "node": "Update as Qualified",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update as Unqualified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update as Qualified": {
+      "main": [
+        [
+          {
+            "node": "Trigger Lead Research",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Sync to HubSpot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update as Unqualified": {
+      "main": [
+        [
+          {
+            "node": "Add to Nurture Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync to HubSpot": {
+      "main": [
+        [
+          {
+            "node": "Notify Sales Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-01-08T00:00:00.000Z",
+  "versionId": "1"
+}
